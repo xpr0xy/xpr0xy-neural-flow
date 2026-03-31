@@ -2,83 +2,199 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>xpr0xy</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>neural flow</title>
   <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    body {
-      background: #0a0a0a;
-      color: #e0e0e0;
-      font-family: 'Courier New', monospace;
-      min-height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
+    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
       overflow: hidden;
+      background: #050508;
+      touch-action: none;
+      -webkit-tap-highlight-color: transparent;
     }
-    .container {
-      text-align: center;
-      padding: 2rem;
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
     }
-    .glitch {
-      font-size: 4rem;
-      margin-bottom: 1rem;
-      animation: glitch 2s infinite;
+    .ui {
+      position: fixed;
+      bottom: env(safe-area-inset-bottom, 16px);
+      left: 16px;
+      color: rgba(255,255,255,0.3);
+      font-family: 'SF Mono', 'Fira Code', monospace;
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      pointer-events: none;
+      z-index: 10;
+      line-height: 1.6;
     }
-    @keyframes glitch {
-      0%, 90%, 100% { opacity: 1; transform: translate(0); }
-      92% { opacity: 0.8; transform: translate(-2px, 1px); }
-      94% { opacity: 1; transform: translate(2px, -1px); }
-      96% { opacity: 0.9; transform: translate(0, 2px); }
+    .name {
+      position: fixed;
+      top: env(safe-area-inset-top, 16px);
+      right: 16px;
+      color: rgba(255,255,255,0.4);
+      font-family: 'SF Mono', 'Fira Code', monospace;
+      font-size: 9px;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+      pointer-events: none;
+      z-index: 10;
     }
-    h1 {
-      font-size: 1.5rem;
-      font-weight: normal;
-      letter-spacing: 0.1em;
-      margin-bottom: 2rem;
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
     }
-    .cursor {
-      animation: blink 1s step-end infinite;
-    }
-    @keyframes blink {
-      50% { opacity: 0; }
-    }
-    .links {
-      display: flex;
-      gap: 2rem;
-      justify-content: center;
-      margin-top: 3rem;
-    }
-    a {
-      color: #666;
-      text-decoration: none;
-      transition: color 0.2s;
-    }
-    a:hover {
-      color: #fff;
-    }
+    .ui, .name { animation: fadeIn 1s ease-out 0.5s both; }
   </style>
 </head>
 <body>
-  <div class="container">
-    <div class="glitch">🂡</div>
-    <h1><span id="text"></span><span class="cursor">_</span></h1>
-    <div class="links">
-      <a href="https://github.com/xpr0xy">github</a>
-      <a href="https://pr0xy.dev">blog</a>
-    </div>
+  <canvas id="c"></canvas>
+  <div class="ui">
+    <span id="fps">-- fps</span>
   </div>
+  <div class="name">xpr0xy</div>
+
   <script>
-    const text = "i build things";
-    let i = 0;
-    function type() {
-      if (i < text.length) {
-        document.getElementById('text').textContent += text.charAt(i);
-        i++;
-        setTimeout(type, 100 + Math.random() * 100);
+    // ─── Mobile-first config ───────────────────────────────────────────
+    const isMobile = /Android|iPhone|iPad|iPod|webOS|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+    const isHighPerf = !isMobile && window.matchMedia('(min-gpu-preference: high)').matches;
+
+    const CFG = {
+      particles: isMobile ? (isHighPerf ? 800 : 400) : (isHighPerf ? 1800 : 900),
+      trailAlpha: isMobile ? 0.06 : 0.04,
+      lineAlpha: isMobile ? 0 : 0,       // connections off on mobile
+      connectionDist: isMobile ? 0 : 100,
+      noiseScale: 0.003,
+      baseSpeed: 0.35,
+      mouseRadius: isMobile ? 120 : 160,
+      mouseForce: 1.8,
+      trailFill: 'rgba(5, 5, 8, {a})',
+    };
+
+    // ─── Canvas setup ──────────────────────────────────────────────────
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d', { alpha: false });
+    let W, H, dpr;
+
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2);
+      W = canvas.width = Math.floor(window.innerWidth * dpr);
+      H = canvas.height = Math.floor(window.innerHeight * dpr);
+      canvas.style.width = window.innerWidth + 'px';
+      canvas.style.height = window.innerHeight + 'px';
+    }
+    resize();
+    window.addEventListener('resize', resize);
+
+    // ─── Simplex noise (lightweight) ──────────────────────────────────
+    const _p = new Uint8Array(512);
+    const _g = new Array(512);
+    const g3 = [[1,1,0],[-1,1,0],[1,-1,0],[-1,-1,0],[1,0,1],[-1,0,1],[1,0,-1],[-1,0,-1],[0,1,1],[0,-1,1],[0,1,-1],[0,-1,-1]];
+    (() => {
+      for (let i = 0; i < 256; i++) _p[i] = i;
+      let s = 42;
+      for (let i = 255; i > 0; i--) { s = (s * 16807) % 2147483647; _p[i] = (_p[(s ^ 241) % (i + 1)] + _p[i]) & 255; }
+      for (let i = 0; i < 512; i++) { _p[256 + i] = _p[i]; _g[i] = g3[_p[i] % 12]; }
+    })();
+
+    function noise2D(x, y) {
+      const F2 = 0.5 * (Math.sqrt(3) - 1);
+      const G2 = (3 - Math.sqrt(3)) / 6;
+      const s = (x + y) * F2;
+      const i = Math.floor(x + s) & 511, j = Math.floor(y + s) & 511;
+      const t = (i + j) * G2;
+      const x0 = x - (i - t), y0 = y - (j - t);
+      const [i1, j1] = x0 > y0 ? [1, 0] : [0, 1];
+      const x1 = x0 - i1 + G2, y1 = y0 - j1 + G2;
+      const x2 = x0 - 1 + 2 * G2, y2 = y0 - 1 + 2 * G2;
+      let n0 = 0, n1 = 0, n2 = 0;
+      let t0 = 0.5 - x0*x0 - y0*y0;
+      if (t0 >= 0) { t0 *= t0; n0 = t0 * t0 * (_g[i + _p[j]][0] * x0 + _g[i + _p[j]][1] * y0); }
+      let t1 = 0.5 - x1*x1 - y1*y1;
+      if (t1 >= 0) { t1 *= t1; n1 = t1 * t1 * (_g[i + i1 + _p[j + j1]][0] * x1 + _g[i + i1 + _p[j + j1]][1] * y1); }
+      let t2 = 0.5 - x2*x2 - y2*y2;
+      if (t2 >= 0) { t2 *= t2; n2 = t2 * t2 * (_g[i + 1 + _p[j + 1]][0] * x2 + _g[i + 1 + _p[j + 1]][1] * y2); }
+      return 70 * (n0 + n1 + n2);
+    }
+
+    // ─── Particles ─────────────────────────────────────────────────────
+    class Particle {
+      constructor() { this.reset(); this.x = Math.random() * W; this.y = Math.random() * H; }
+      reset() {
+        this.x = Math.random() * W; this.y = Math.random() * H;
+        this.vx = 0; this.vy = 0;
+        this.speed = CFG.baseSpeed * (0.4 + Math.random() * 0.6);
+        this.hue = Math.random() * 360;
+        this.life = 300 + Math.random() * 400;
+        this.maxLife = this.life;
+        this.sz = 1 + Math.random() * 1.2;
+      }
+      update(t) {
+        const nx = this.x * CFG.noiseScale, ny = this.y * CFG.noiseScale;
+        const a = noise2D(nx + t * 0.12, ny + t * 0.08) * Math.PI * 2;
+        const a2 = noise2D(nx * 0.5 - t * 0.06, ny * 0.5 + t * 0.1) * Math.PI * 2;
+        let ax = Math.cos(a + a2 * 0.25) * this.speed;
+        let ay = Math.sin(a + a2 * 0.25) * this.speed;
+        const dx = mx - this.x, dy = my - this.y;
+        const d = Math.sqrt(dx * dx + dy * dy);
+        if (d < CFG.mouseRadius && d > 1) {
+          const f = (1 - d / CFG.mouseRadius) * CFG.mouseForce;
+          ax += (dx / d) * f + mvx * 0.12;
+          ay += (dy / d) * f + mvy * 0.12;
+        }
+        this.vx = this.vx * 0.93 + ax * 0.07;
+        this.vy = this.vy * 0.93 + ay * 0.07;
+        const spd = Math.sqrt(this.vx * this.vx + this.vy * this.vy);
+        if (spd > 2.5) { this.vx = this.vx / spd * 2.5; this.vy = this.vy / spd * 2.5; }
+        this.x += this.vx; this.y += this.vy;
+        this.hue += 0.4;
+        this.life--;
+        if (this.life <= 0 || this.x < -10 || this.x > W + 10 || this.y < -10 || this.y > H + 10) this.reset();
+      }
+      draw() {
+        const lr = this.life / this.maxLife;
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.sz * (0.4 + lr * 0.6), 0, 6.2832);
+        ctx.fillStyle = `hsla(${this.hue % 360},75%,62%,${Math.min(1, lr * 2) * 0.65})`;
+        ctx.fill();
       }
     }
-    setTimeout(type, 500);
+
+    const pts = Array.from({ length: CFG.particles }, () => new Particle());
+
+    // ─── Mouse / Touch ─────────────────────────────────────────────────
+    let mx = W / 2, my = H / 2, mvx = 0, mvy = 0, pmx = mx, pmy = my;
+    function onPointer(x, y) { pmx = mx; pmy = my; mx = x * dpr; my = y * dpr; mvx = mx - pmx; mvy = my - pmy; }
+    window.addEventListener('mousemove', e => onPointer(e.clientX, e.clientY));
+    window.addEventListener('touchmove', e => { e.preventDefault(); if (e.touches[0]) onPointer(e.touches[0].clientX, e.touches[0].clientY); }, { passive: false });
+    window.addEventListener('touchstart', e => { if (e.touches[0]) onPointer(e.touches[0].clientX, e.touches[0].clientY); });
+
+    // ─── FPS ───────────────────────────────────────────────────────────
+    const fpsEl = document.getElementById('fps');
+    let fc = 0, lt = 0;
+    function tick(now) {
+      fc++;
+      if (now - lt > 800) {
+        fpsEl.textContent = Math.round(fc / ((now - lt) / 1000)) + ' fps';
+        fc = 0; lt = now;
+      }
+      // trail
+      ctx.fillStyle = `rgba(5,5,8,${CFG.trailAlpha})`;
+      ctx.fillRect(0, 0, W, H);
+      // particles
+      const t = now * 0.001;
+      for (const p of pts) { p.update(t); p.draw(); }
+      requestAnimationFrame(tick);
+    }
+
+    // init frame
+    ctx.fillStyle = '#050508';
+    ctx.fillRect(0, 0, W, H);
+    requestAnimationFrame(tick);
   </script>
 </body>
 </html>
